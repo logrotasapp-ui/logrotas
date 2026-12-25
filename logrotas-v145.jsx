@@ -147,7 +147,7 @@ import {
   mergeCustoVeiculoOdometro,
 } from "./src/services/custoVeiculoService.js";
 import { compressImageToJpegBlob, uploadEmpresaLogo } from "./src/services/storageService.js";
-import { saveJornada } from "./src/services/jornadaService.js";
+import { saveJornada, calcularCombustivelJornada } from "./src/services/jornadaService.js";
 import {
   subscribeUserHistory,
   addFreteWithFinanceiro,
@@ -180,7 +180,7 @@ import {
 
 // ── OPENROUTESERVICE — autocomplete e distância real ─────────────────────────
 // ── SISTEMA DE INDICAÇÃO ─────────────────────────────────────────────────────
-const APP_VERSION="v384";
+const APP_VERSION="v385";
 const SUPORTE_EMAIL="suporte@logrotas.com.br";
 const PEDAGIO_AVISO_RESULTADO="Pedágio estimado pelo Google. Pode haver variação — confirme o valor da praça.";
 const PAGE_SWIPE_ORDER=["dashboard","financeiro","despesas","comparador","manutencao","documentos","perfil"];
@@ -4405,6 +4405,17 @@ const ULTIMO_SERVICO_KEY="logrotas_ultimo_servico";
 const lerUltimoServico=()=>{try{return localStorage.getItem(ULTIMO_SERVICO_KEY)||"";}catch{return "";}};
 const gravarUltimoServico=(nome)=>{try{localStorage.setItem(ULTIMO_SERVICO_KEY,nome);}catch{/* storage indisponível */}};
 
+// V385 — desconto da empresa por serviço (padrão: 20% Cooper/Laca, 0% demais)
+const taxaPadraoServico=(nome)=>/cooper|laca/i.test(String(nome||""))?20:0;
+const taxaDoServico=(perfil,nome)=>{
+  const t=perfil?.taxasServico?.[String(nome||"").trim().toLowerCase()];
+  return Number.isFinite(Number(t))&&t!==""&&t!=null?Number(t):taxaPadraoServico(nome);
+};
+// V385 — veículo usado no "Fechar meu dia" (por aparelho)
+const ULTIMO_VEICULO_FECH_KEY="logrotas_ultimo_veiculo_fechamento";
+const lerUltimoVeiculoFech=()=>{try{return localStorage.getItem(ULTIMO_VEICULO_FECH_KEY)||"";}catch{return "";}};
+const gravarUltimoVeiculoFech=(id)=>{try{localStorage.setItem(ULTIMO_VEICULO_FECH_KEY,id);}catch{/* ignore */}};
+
 const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],jornadas=[],onSalvar,onClose})=>{
   const servicosCustom=Array.isArray(perfil?.servicosFechamento)?perfil.servicosFechamento:[];
   const servicos=[...SERVICOS_BASE,...servicosCustom.filter(s=>!SERVICOS_BASE.includes(s))];
@@ -4421,8 +4432,19 @@ const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],jornadas=[],onSalvar,onCl
   const[showAddServ,setShowAddServ]=useState(false);
   const[novoServ,setNovoServ]=useState("");
   const[km,setKm]=useState("");
-  const[valor,setValor]=useState("");
+  const[valor,setValor]=useState(""); // V385 — valor CHEIO do serviço
+  const[taxaPct,setTaxaPct]=useState(()=>String(taxaDoServico(perfil,servico)));
   const[combustivelInput,setCombustivelInput]=useState("");
+  const[combustivelEditado,setCombustivelEditado]=useState(false);
+  // V385 — veículo: último usado aqui → último da calculadora de frete → primeiro a combustão
+  const freteCache=useMemo(()=>readOfflineCache(OFFLINE_KEYS.frete)||{},[]);
+  const[veiculoId,setVeiculoId]=useState(()=>{
+    const ids=(vehicles||[]).map(v=>v.id);
+    const ult=lerUltimoVeiculoFech();
+    if(ult&&ids.includes(ult))return ult;
+    if(freteCache.vehicleId&&ids.includes(freteCache.vehicleId))return freteCache.vehicleId;
+    return (vehicles||[]).find(v=>!v.electric)?.id||ids[0]||"";
+  });
   const[pedagio,setPedagio]=useState("");
   const[observacoes,setObservacoes]=useState("");
   const[salvando,setSalvando]=useState(false);
@@ -4432,8 +4454,24 @@ const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],jornadas=[],onSalvar,onCl
   // V292 — o motorista informa o VALOR TOTAL gasto de combustível (R$), não R$/L.
   const combustivel=roundMoney(parseNumeroBR(combustivelInput)||0);
   const pedagioNum=parseNumeroBR(pedagio)||0;
-  const valorNum=parseNumeroBR(valor)||0;
+  const valorBrutoNum=parseNumeroBR(valor)||0;
+  const taxaNum=Math.min(100,Math.max(0,parseNumeroBR(taxaPct)||0));
+  // V385 — valor que entra no Financeiro = valor cheio − % da empresa
+  const valorNum=roundMoney(valorBrutoNum*(1-taxaNum/100));
   const kmNum=parseNumeroBR(km)||0;
+
+  // V385 — combustível automático: km ÷ km/L (Meu Veículo) × preço (calculadora de frete)
+  const veiculoSel=(vehicles||[]).find(v=>v.id===veiculoId)||null;
+  const freteCacheEletrico=(vehicles||[]).find(v=>v.id===freteCache.vehicleId)?.electric===true;
+  const consumoAuto=veiculoSel?.electric?parseNumeroBR(freteCache.consumo)||0:parseNumeroBR(veiculoSel?.consumption)||0;
+  const precoAuto=veiculoSel?.electric?parseNumeroBR(veiculoSel?.kwh)||0:(!freteCacheEletrico?parseNumeroBR(freteCache.fuelPrice)||0:0);
+  const combustivelAuto=calcularCombustivelJornada({km:kmNum,consumo:consumoAuto,preco:precoAuto,isElec:!!veiculoSel?.electric});
+  const faltaParaAuto=!veiculoSel?"escolha o veículo":consumoAuto<=0?(veiculoSel.electric?"consumo kWh/100km na calculadora de frete":"km/L do veículo em Meu Veículo"):precoAuto<=0?(veiculoSel.electric?"preço do kWh em Meu Veículo":"preço do combustível na calculadora de frete"):"";
+  useEffect(()=>{
+    if(combustivelEditado)return;
+    setCombustivelInput(combustivelAuto>0?formatMoedaParaCampo(combustivelAuto):"");
+  },[combustivelAuto,combustivelEditado]);
+  useEffect(()=>{setTaxaPct(String(taxaDoServico(perfil,servico)));},[servico]);// eslint-disable-line react-hooks/exhaustive-deps
   const custoKmSalvo=resolveCustoKmSalvo(readCustoVeiculoLocalCache());
   const custoVeiculo=roundMoney(custoKmSalvo>0&&kmNum>0?custoKmSalvo*kmNum:0);
   const custoTotal=roundMoney(combustivel+pedagioNum+custoVeiculo);
@@ -4479,7 +4517,7 @@ const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],jornadas=[],onSalvar,onCl
     setErro("");
     if(!dataLanc){setErro("Informe a data.");return;}
     if(kmNum<=0){setErro("Informe o km rodado hoje.");return;}
-    if(valorNum<=0){setErro("Informe o valor recebido.");return;}
+    if(valorNum<=0){setErro("Informe o valor do serviço.");return;}
     if(!confirmouDuplicado&&existeDuplicado()){setAvisoDuplicado(true);return;}
     setAvisoDuplicado(false);
     setSalvando(true);
@@ -4491,6 +4529,8 @@ const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],jornadas=[],onSalvar,onCl
         servico,
         km:kmNum,
         valorRecebido:valorNum,
+        valorBruto:roundMoney(valorBrutoNum),
+        taxaServicoPct:taxaNum,
         combustivelCalculado:combustivel,
         pedagioOutros:pedagioNum,
         custoVeiculo,
@@ -4500,6 +4540,14 @@ const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],jornadas=[],onSalvar,onCl
       };
       await onSalvar?.(dados);
       gravarUltimoServico(servico);
+      if(veiculoId)gravarUltimoVeiculoFech(veiculoId);
+      // V385 — lembra a % deste serviço na conta, se mudou
+      const chaveServ=servico.trim().toLowerCase();
+      if(taxaNum!==taxaDoServico(perfil,servico)||perfil?.taxasServico?.[chaveServ]==null){
+        const novoPerfil={...perfil,taxasServico:{...(perfil?.taxasServico||{}),[chaveServ]:taxaNum}};
+        setPerfil(novoPerfil);
+        if(uid){try{await saveUserProfile(uid,perfilToFirestorePayload(novoPerfil));}catch{/* offline: fica no estado */}}
+      }
       setVeredito(dados);
     }catch{
       setErro("Não foi possível salvar. Tente novamente.");
@@ -4602,8 +4650,50 @@ const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],jornadas=[],onSalvar,onCl
           <div style={{color:C.muted,fontSize:12,fontWeight:700,letterSpacing:0.4,textTransform:"uppercase"}}>O que você fez hoje</div>
           <DatePicker label="📅 Data" value={dataLanc} onChange={setDataLanc}/>
           <Field label="🚗 Km rodado hoje" value={km} onChange={setKm} suffix="km" calc/>
-          <Field label="💰 Valor recebido" value={valor} onChange={setValor} prefix="R$" calc/>
-          <Field label="⛽ Combustível abastecido (valor total)" value={combustivelInput} onChange={setCombustivelInput} prefix="R$" calc/>
+          {/* V385 — valor cheio + % da empresa */}
+          <div style={{display:"grid",gridTemplateColumns:"minmax(0,2fr) minmax(0,1fr)",gap:10,alignItems:"start"}}>
+            <Field label="💰 Valor do serviço" value={valor} onChange={setValor} prefix="R$" calc/>
+            <Field label="Desconto" value={taxaPct} onChange={v=>setTaxaPct(String(v).replace(/[^\d,.]/g,""))} suffix="%" calc/>
+          </div>
+          {valorBrutoNum>0&&(
+            <div style={{marginTop:-8,background:C.greenLight,border:`1px solid ${C.green}33`,borderRadius:10,padding:"8px 12px",display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
+              <span style={{color:C.text2,fontSize:13}}>Você recebe{taxaNum>0?` (−${formatDecimal(taxaNum,taxaNum%1?1:0)}%)`:""}</span>
+              <span style={{color:C.green,fontWeight:800,fontSize:15}}>{formatMoeda(valorNum)}</span>
+            </div>
+          )}
+
+          {/* V385 — veículo usado no cálculo do combustível */}
+          {(vehicles||[]).length>1&&(
+            <div style={{display:"flex",flexDirection:"column",gap:6}}>
+              <label style={{color:C.text2,fontSize:14,fontWeight:700,letterSpacing:0.4}}>Veículo</label>
+              <div style={{display:"flex",flexWrap:"wrap",gap:6}}>
+                {vehicles.map(v=>{
+                  const sel=v.id===veiculoId;
+                  return(
+                    <button key={v.id} type="button" onClick={()=>{setVeiculoId(v.id);setCombustivelEditado(false);}}
+                      style={{background:sel?C.navy:C.surface,color:sel?"#fff":C.text2,border:`1.5px solid ${sel?C.navy:C.border}`,borderRadius:20,padding:"6px 12px",fontSize:13,fontWeight:700,cursor:"pointer"}}>
+                      {v.emoji} {v.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+          <Field label="⛽ Combustível do dia (valor total)" value={combustivelInput}
+            onChange={v=>{setCombustivelInput(v);setCombustivelEditado(true);}} prefix="R$" calc
+            hint={combustivelEditado
+              ?undefined
+              :combustivelAuto>0
+                ?(veiculoSel?.electric
+                  ?`Automático: ${formatKm(kmNum)} km × ${formatDecimal(consumoAuto,1)} kWh/100km × ${formatMoeda(precoAuto)}/kWh`
+                  :`Automático: ${formatKm(kmNum)} km ÷ ${formatDecimal(consumoAuto,1)} km/L × ${formatMoeda(precoAuto)}/L`)
+                :kmNum>0&&faltaParaAuto?`Para calcular sozinho, falta: ${faltaParaAuto}.`:undefined}/>
+          {combustivelEditado&&combustivelAuto>0&&(
+            <button type="button" onClick={()=>setCombustivelEditado(false)}
+              style={{marginTop:-8,alignSelf:"flex-start",background:"none",border:"none",color:C.orange,fontSize:12,fontWeight:700,cursor:"pointer",padding:0}}>
+              ↺ Usar cálculo automático ({formatMoeda(combustivelAuto)})
+            </button>
+          )}
           <Field label="🅿️ Pedágio / outros gastos (opcional)" value={pedagio} onChange={setPedagio} prefix="R$" calc/>
           <div style={{display:"flex",flexDirection:"column",gap:5}}>
             <label style={{color:C.text2,fontSize:14,fontWeight:700,letterSpacing:0.4}}>📝 Observações (opcional)</label>
