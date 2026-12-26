@@ -37,6 +37,8 @@ export function firestoreToPerfil(data) {
       : [],
     precoCombustivel: data.precoCombustivel || "",
     // V385 — % descontada pela empresa, por serviço (ex.: { "cooper guincho": 20 })
+    // V386 — serviços fixos (Uber/99/iFood) que o usuário escondeu
+    servicosOcultos: Array.isArray(data.servicosOcultos) ? data.servicosOcultos : [],
     taxasServico:
       data.taxasServico && typeof data.taxasServico === "object" ? data.taxasServico : {},
     subscriptionStatus: data.subscriptionStatus || "",
@@ -61,6 +63,7 @@ export function perfilToFirestorePayload(perfil) {
       ? perfil.servicosFechamento
       : [],
     precoCombustivel: perfil.precoCombustivel || "",
+    servicosOcultos: Array.isArray(perfil.servicosOcultos) ? perfil.servicosOcultos : [],
     taxasServico:
       perfil.taxasServico && typeof perfil.taxasServico === "object" ? perfil.taxasServico : {},
   };

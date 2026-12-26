@@ -180,7 +180,7 @@ import {
 
 // ── OPENROUTESERVICE — autocomplete e distância real ─────────────────────────
 // ── SISTEMA DE INDICAÇÃO ─────────────────────────────────────────────────────
-const APP_VERSION="v385";
+const APP_VERSION="v386";
 const SUPORTE_EMAIL="suporte@logrotas.com.br";
 const PEDAGIO_AVISO_RESULTADO="Pedágio estimado pelo Google. Pode haver variação — confirme o valor da praça.";
 const PAGE_SWIPE_ORDER=["dashboard","financeiro","despesas","comparador","manutencao","documentos","perfil"];
@@ -3790,6 +3790,10 @@ const RouteCalcModal=({onClose,vehicles,valorKmPadrao,adicionalPadrao,onSalvarHi
       setOfflineRestored(true);
       setTimeout(()=>setOfflineRestored(false),3500);
     }
+    // V386 — celular sem preço salvo: usa o preço da conta (compartilhado com "Lançar serviço")
+    if(!(cached&&String(cached.fuelPrice||"").trim())&&String(perfil?.precoCombustivel||"").trim()){
+      setFuelPrice(String(perfil.precoCombustivel));
+    }
     setOfflineHydrated(true);
   },[]);
 
@@ -3880,6 +3884,14 @@ const RouteCalcModal=({onClose,vehicles,valorKmPadrao,adicionalPadrao,onSalvarHi
   const veh=vehicles.find(v=>v.id===vehicleId)||vehicles[0];
   const isElec=veh.electric;
   const isTruck=vehicleId==="caminhao";
+  // V386 — preço do litro mudou aqui → salva na conta (o "Lançar serviço" usa o mesmo)
+  useEffect(()=>{
+    if(!uid||!offlineHydrated||isElec)return;
+    const n=roundMoney(parseNumeroBR(fuelPrice)||0);
+    if(!(n>0)||n===roundMoney(parseNumeroBR(perfil?.precoCombustivel)||0))return;
+    const t=setTimeout(()=>{saveUserProfile(uid,{precoCombustivel:formatMoedaParaCampo(n)}).catch(()=>{});},1500);
+    return()=>clearTimeout(t);
+  },[fuelPrice,uid,isElec,offlineHydrated]);// eslint-disable-line react-hooks/exhaustive-deps
   const showTrailer=vehicleId==="carro"||vehicleId==="eletrico";
   const trailerExtra=showTrailer?(trailerAxleMap[trailer]||0):0;
   useEffect(()=>{
@@ -3889,7 +3901,8 @@ const RouteCalcModal=({onClose,vehicles,valorKmPadrao,adicionalPadrao,onSalvarHi
     }
     const cached=readOfflineCache(OFFLINE_KEYS.frete);
     if(isElec)setFuelPrice(String(veh.kwh||1.85));
-    else if(cached?.fuelPrice!=null)setFuelPrice(String(cached.fuelPrice));
+    else if(cached?.fuelPrice!=null&&String(cached.fuelPrice).trim()!=="")setFuelPrice(String(cached.fuelPrice));
+    else if(String(perfil?.precoCombustivel||"").trim())setFuelPrice(String(perfil.precoCombustivel));
     else setFuelPrice("");
     setTrailer("none");
     if(cached?.arlaPrice!=null&&String(cached.arlaPrice).trim()!=="")setArlaPrice(String(cached.arlaPrice));
@@ -4418,13 +4431,15 @@ const gravarUltimoVeiculoFech=(id)=>{try{localStorage.setItem(ULTIMO_VEICULO_FEC
 
 const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],jornadas=[],onSalvar,onClose})=>{
   const servicosCustom=Array.isArray(perfil?.servicosFechamento)?perfil.servicosFechamento:[];
-  const servicos=[...SERVICOS_BASE,...servicosCustom.filter(s=>!SERVICOS_BASE.includes(s))];
+  // V386 — Uber/99/iFood podem ser escondidos por quem não usa
+  const servicosOcultos=(Array.isArray(perfil?.servicosOcultos)?perfil.servicosOcultos:[]).map(s=>String(s).toLowerCase());
+  const servicos=[...SERVICOS_BASE.filter(s=>!servicosOcultos.includes(s.toLowerCase())),...servicosCustom.filter(s=>!SERVICOS_BASE.includes(s))];
 
   // V380 — abre no último serviço usado (se ainda existir na lista)
   const[servico,setServico]=useState(()=>{
     const ultimo=lerUltimoServico();
     const achado=ultimo&&servicos.find(s=>s.toLowerCase()===ultimo.toLowerCase());
-    return achado||servicos[0]||"Uber";
+    return achado||servicos[0]||"";
   });
   // V380 — data do lançamento (padrão: hoje); horário continua automático
   const[dataLanc,setDataLanc]=useState(()=>formatNowBR().data);
@@ -4464,7 +4479,28 @@ const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],jornadas=[],onSalvar,onCl
   const veiculoSel=(vehicles||[]).find(v=>v.id===veiculoId)||null;
   const freteCacheEletrico=(vehicles||[]).find(v=>v.id===freteCache.vehicleId)?.electric===true;
   const consumoAuto=veiculoSel?.electric?parseNumeroBR(freteCache.consumo)||0:parseNumeroBR(veiculoSel?.consumption)||0;
-  const precoAuto=veiculoSel?.electric?parseNumeroBR(veiculoSel?.kwh)||0:(!freteCacheEletrico?parseNumeroBR(freteCache.fuelPrice)||0:0);
+  // V386 — preço do litro compartilhado: calculadora (celular) → conta (todos os aparelhos)
+  const[precoLitroLocal,setPrecoLitroLocal]=useState(null);
+  const precoLitroCompart=precoLitroLocal??((!freteCacheEletrico&&parseNumeroBR(freteCache.fuelPrice))||parseNumeroBR(perfil?.precoCombustivel)||0);
+  const precoAuto=veiculoSel?.electric?parseNumeroBR(veiculoSel?.kwh)||0:precoLitroCompart;
+  const[showVeicEdit,setShowVeicEdit]=useState(false);
+  const[precoEdit,setPrecoEdit]=useState("");
+  const[showObs,setShowObs]=useState(false);
+  const confirmarVeiculoPreco=async()=>{
+    setShowVeicEdit(false);
+    setCombustivelEditado(false);
+    if(veiculoSel?.electric)return;
+    const novo=roundMoney(parseNumeroBR(precoEdit)||0);
+    if(novo<=0||novo===roundMoney(precoLitroCompart))return;
+    setPrecoLitroLocal(novo);
+    const txt=formatMoedaParaCampo(novo);
+    // mesma fonte da calculadora de frete e da de viagem
+    try{writeOfflineCache(OFFLINE_KEYS.frete,{...(readOfflineCache(OFFLINE_KEYS.frete)||{}),fuelPrice:txt});}catch{/* ignore */}
+    try{const cv=readOfflineCache(OFFLINE_KEYS.viagem);if(cv)writeOfflineCache(OFFLINE_KEYS.viagem,{...cv,combustivel:txt});}catch{/* ignore */}
+    const novoPerfil={...perfil,precoCombustivel:txt};
+    setPerfil(novoPerfil);
+    if(uid){try{await saveUserProfile(uid,{precoCombustivel:txt});}catch{/* offline */}}
+  };
   const combustivelAuto=calcularCombustivelJornada({km:kmNum,consumo:consumoAuto,preco:precoAuto,isElec:!!veiculoSel?.electric});
   const faltaParaAuto=!veiculoSel?"escolha o veículo":consumoAuto<=0?(veiculoSel.electric?"consumo kWh/100km na calculadora de frete":"km/L do veículo em Meu Veículo"):precoAuto<=0?(veiculoSel.electric?"preço do kWh em Meu Veículo":"preço do combustível na calculadora de frete"):"";
   useEffect(()=>{
@@ -4483,6 +4519,14 @@ const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],jornadas=[],onSalvar,onCl
     if(!nome)return;
     const existente=servicos.find(s=>s.toLowerCase()===nome.toLowerCase());
     if(existente){setServico(existente);setNovoServ("");setShowAddServ(false);return;}
+    // V386 — digitar um fixo escondido (ex.: "Uber") traz ele de volta
+    const baseOculto=SERVICOS_BASE.find(s=>s.toLowerCase()===nome.toLowerCase());
+    if(baseOculto){
+      const novoPerfil={...perfil,servicosOcultos:(perfil?.servicosOcultos||[]).filter(s=>String(s).toLowerCase()!==baseOculto.toLowerCase())};
+      setPerfil(novoPerfil);setServico(baseOculto);setNovoServ("");setShowAddServ(false);
+      if(uid){try{await saveUserProfile(uid,perfilToFirestorePayload(novoPerfil));}catch{/* offline */}}
+      return;
+    }
     const novoPerfil={...perfil,servicosFechamento:[...servicosCustom,nome]};
     setPerfil(novoPerfil);
     setServico(nome);
@@ -4492,17 +4536,20 @@ const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],jornadas=[],onSalvar,onCl
   };
 
   const removerServico=async(nome)=>{
-    const novaLista=servicosCustom.filter(s=>s.toLowerCase()!==nome.toLowerCase());
-    const novoPerfil={...perfil,servicosFechamento:novaLista};
+    const ehBase=SERVICOS_BASE.some(s=>s.toLowerCase()===nome.toLowerCase());
+    const novaLista=ehBase?servicosCustom:servicosCustom.filter(s=>s.toLowerCase()!==nome.toLowerCase());
+    const novosOcultos=ehBase?[...(perfil?.servicosOcultos||[]),nome]:(perfil?.servicosOcultos||[]);
+    const novoPerfil={...perfil,servicosFechamento:novaLista,servicosOcultos:novosOcultos};
     setPerfil(novoPerfil);
     if(servico.toLowerCase()===nome.toLowerCase()){
-      const restantes=[...SERVICOS_BASE,...novaLista.filter(s=>!SERVICOS_BASE.includes(s))];
-      setServico(restantes[0]||"Uber");
+      const ocultosLower=novosOcultos.map(s=>String(s).toLowerCase());
+      const restantes=[...SERVICOS_BASE.filter(s=>!ocultosLower.includes(s.toLowerCase())),...novaLista.filter(s=>!SERVICOS_BASE.includes(s))];
+      setServico(restantes[0]||"");
     }
     if(uid){try{await saveUserProfile(uid,perfilToFirestorePayload(novoPerfil));}catch{/* offline: fica só no estado */}}
   };
 
-  const isServicoCustom=(nome)=>servicosCustom.some(s=>s.toLowerCase()===nome.toLowerCase());
+  const isServicoCustom=()=>true; // V386 — todos os serviços têm "×" (fixos ficam ocultos, não apagados)
 
   // V380 — já existe lançamento igual (mesma data, serviço, km e valor)?
   const existeDuplicado=()=>(jornadas||[]).some(j=>{
@@ -4515,6 +4562,7 @@ const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],jornadas=[],onSalvar,onCl
 
   const salvar=async(confirmouDuplicado=false)=>{
     setErro("");
+    if(!servico){setErro("Escolha ou adicione um serviço.");return;}
     if(!dataLanc){setErro("Informe a data.");return;}
     if(kmNum<=0){setErro("Informe o km rodado hoje.");return;}
     if(valorNum<=0){setErro("Informe o valor do serviço.");return;}
@@ -4559,12 +4607,12 @@ const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],jornadas=[],onSalvar,onCl
     const positivo=veredito.lucro>=0;
     return(
       <ModalWrap maxW={460}>
-        <ModalHeader title="🌙 Dia fechado!" sub={`${veredito.servico} · ${veredito.data}`} onClose={onClose}/>
+        <ModalHeader title="✅ Serviço salvo!" sub={`${veredito.servico} · ${veredito.data}`} onClose={onClose}/>
         <div style={{display:"flex",flexDirection:"column",gap:14}}>
           <div style={{background:positivo?"linear-gradient(135deg,#065F46,#059669)":"linear-gradient(135deg,#9F1239,#E11D48)",borderRadius:18,padding:"22px 20px",textAlign:"center",boxShadow:`0 8px 24px ${positivo?"#05966933":"#E11D4833"}`}}>
             <div style={{color:"#ECFDF5",fontSize:12,fontWeight:700,letterSpacing:0.6,textTransform:"uppercase",marginBottom:6,opacity:.9}}>Ficou no seu bolso</div>
             <div style={{color:"#fff",fontWeight:900,fontSize:38,fontFamily:"'Sora',sans-serif",lineHeight:1}}>{formatMoeda(veredito.lucro)}</div>
-            <div style={{color:"#ffffffcc",fontSize:12,marginTop:8}}>{positivo?"Bom trabalho hoje! 💪":"Atenção: o dia fechou no vermelho."}</div>
+            <div style={{color:"#ffffffcc",fontSize:12,marginTop:8}}>{positivo?"Bom trabalho! 💪":"Atenção: este serviço ficou no vermelho."}</div>
           </div>
           <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
             <Metric label="Custo por km" value={`${formatMoeda(custoKmV)}${veredito.km>0?"/km":""}`} sub={`${formatDecimal(veredito.km,1)} km rodados`} icon={RouteIcon} color={C.navy} bg={C.navyLight}/>
@@ -4595,10 +4643,10 @@ const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],jornadas=[],onSalvar,onCl
 
   return(
     <ModalWrap maxW={460}>
-      <ModalHeader title="🌙 Fechar meu dia" sub="Registre a jornada e veja seu lucro real" icon={DollarSignIcon} iconColor={C.navy} onClose={onClose}/>
+      <ModalHeader title="➕ Lançar serviço" sub="Registre o serviço e veja seu lucro real" icon={DollarSignIcon} iconColor={C.navy} onClose={onClose}/>
       <ModalFormLayout footer={
         <PrimaryBtn onClick={()=>salvar(false)} variant="navy" disabled={salvando} style={{width:"100%"}}>
-          {salvando?"Salvando…":"Fechar o dia →"}
+          {salvando?"Salvando…":"Salvar serviço →"}
         </PrimaryBtn>
       }>
         {avisoDuplicado&&(
@@ -4647,9 +4695,8 @@ const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],jornadas=[],onSalvar,onCl
             )}
           </div>
 
-          <div style={{color:C.muted,fontSize:12,fontWeight:700,letterSpacing:0.4,textTransform:"uppercase"}}>O que você fez hoje</div>
           <DatePicker label="📅 Data" value={dataLanc} onChange={setDataLanc}/>
-          <Field label="🚗 Km rodado hoje" value={km} onChange={setKm} suffix="km" calc/>
+          <Field label="🚗 Km rodado" value={km} onChange={setKm} suffix="km" calc/>
           {/* V385 — valor cheio + % da empresa */}
           <div style={{display:"grid",gridTemplateColumns:"minmax(0,2fr) minmax(0,1fr)",gap:10,alignItems:"start"}}>
             <Field label="💰 Valor do serviço" value={valor} onChange={setValor} prefix="R$" calc/>
@@ -4662,23 +4709,6 @@ const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],jornadas=[],onSalvar,onCl
             </div>
           )}
 
-          {/* V385 — veículo usado no cálculo do combustível */}
-          {(vehicles||[]).length>1&&(
-            <div style={{display:"flex",flexDirection:"column",gap:6}}>
-              <label style={{color:C.text2,fontSize:14,fontWeight:700,letterSpacing:0.4}}>Veículo</label>
-              <div style={{display:"flex",flexWrap:"wrap",gap:6}}>
-                {vehicles.map(v=>{
-                  const sel=v.id===veiculoId;
-                  return(
-                    <button key={v.id} type="button" onClick={()=>{setVeiculoId(v.id);setCombustivelEditado(false);}}
-                      style={{background:sel?C.navy:C.surface,color:sel?"#fff":C.text2,border:`1.5px solid ${sel?C.navy:C.border}`,borderRadius:20,padding:"6px 12px",fontSize:13,fontWeight:700,cursor:"pointer"}}>
-                      {v.emoji} {v.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
           <Field label="⛽ Combustível do dia (valor total)" value={combustivelInput}
             onChange={v=>{setCombustivelInput(v);setCombustivelEditado(true);}} prefix="R$" calc
             hint={combustivelEditado
@@ -4688,6 +4718,39 @@ const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],jornadas=[],onSalvar,onCl
                   ?`Automático: ${formatKm(kmNum)} km × ${formatDecimal(consumoAuto,1)} kWh/100km × ${formatMoeda(precoAuto)}/kWh`
                   :`Automático: ${formatKm(kmNum)} km ÷ ${formatDecimal(consumoAuto,1)} km/L × ${formatMoeda(precoAuto)}/L`)
                 :kmNum>0&&faltaParaAuto?`Para calcular sozinho, falta: ${faltaParaAuto}.`:undefined}/>
+          {/* V386 — veículo e preço numa linha só; "alterar" abre a escolha */}
+          {!showVeicEdit?(
+            <div style={{marginTop:-8,display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,color:C.muted,fontSize:12}}>
+              <span style={{minWidth:0}}>
+                {veiculoSel?`${veiculoSel.emoji} ${veiculoSel.label}`:"Sem veículo"}
+                {veiculoSel&&!veiculoSel.electric&&consumoAuto>0?` · ${formatDecimal(consumoAuto,1)} km/L`:""}
+                {veiculoSel?.electric?(precoAuto>0?` · ${formatMoeda(precoAuto)}/kWh`:""):(precoLitroCompart>0?` · ${formatMoeda(precoLitroCompart)}/L`:" · sem preço do litro")}
+              </span>
+              <button type="button" onClick={()=>{setPrecoEdit(precoLitroCompart>0?formatMoedaParaCampo(precoLitroCompart):"");setShowVeicEdit(true);}}
+                style={{background:"none",border:"none",color:C.orange,fontSize:12,fontWeight:700,cursor:"pointer",padding:0,flexShrink:0}}>alterar</button>
+            </div>
+          ):(
+            <div style={{marginTop:-6,background:C.subtle,border:`1px solid ${C.border}`,borderRadius:12,padding:12,display:"flex",flexDirection:"column",gap:10}}>
+              <div style={{display:"flex",flexDirection:"column",gap:6}}>
+                <label style={{color:C.text2,fontSize:13,fontWeight:700}}>Veículo</label>
+                <div style={{display:"flex",flexWrap:"wrap",gap:6}}>
+                  {(vehicles||[]).map(v=>{
+                    const sel=v.id===veiculoId;
+                    return(
+                      <button key={v.id} type="button" onClick={()=>setVeiculoId(v.id)}
+                        style={{background:sel?C.navy:C.surface,color:sel?"#fff":C.text2,border:`1.5px solid ${sel?C.navy:C.border}`,borderRadius:20,padding:"6px 12px",fontSize:13,fontWeight:700,cursor:"pointer"}}>
+                        {v.emoji} {v.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              {!veiculoSel?.electric&&(
+                <Field label="Preço do litro" value={precoEdit} onChange={setPrecoEdit} prefix="R$" hint="Também atualiza a calculadora de frete."/>
+              )}
+              <PrimaryBtn onClick={confirmarVeiculoPreco} small style={{alignSelf:"flex-end"}}>OK</PrimaryBtn>
+            </div>
+          )}
           {combustivelEditado&&combustivelAuto>0&&(
             <button type="button" onClick={()=>setCombustivelEditado(false)}
               style={{marginTop:-8,alignSelf:"flex-start",background:"none",border:"none",color:C.orange,fontSize:12,fontWeight:700,cursor:"pointer",padding:0}}>
@@ -4695,11 +4758,17 @@ const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],jornadas=[],onSalvar,onCl
             </button>
           )}
           <Field label="🅿️ Pedágio / outros gastos (opcional)" value={pedagio} onChange={setPedagio} prefix="R$" calc/>
+          {/* V386 — observações recolhidas */}
+          {!showObs&&!observacoes?(
+            <button type="button" onClick={()=>setShowObs(true)}
+              style={{alignSelf:"flex-start",background:"none",border:"none",color:C.orange,fontSize:13,fontWeight:700,cursor:"pointer",padding:0}}>＋ Adicionar observação</button>
+          ):(
           <div style={{display:"flex",flexDirection:"column",gap:5}}>
             <label style={{color:C.text2,fontSize:14,fontWeight:700,letterSpacing:0.4}}>📝 Observações (opcional)</label>
             <textarea value={observacoes} onChange={e=>setObservacoes(e.target.value)} placeholder="Anotações livres do dia…" rows={3} autoComplete="off"
               style={{width:"100%",background:C.subtle,border:`1.5px solid ${C.border}`,borderRadius:10,color:C.text,padding:"10px 12px",fontSize:14,outline:"none",boxSizing:"border-box",resize:"vertical",minHeight:72,fontFamily:"inherit",lineHeight:1.45}}/>
           </div>
+          )}
 
           {(valorNum>0||kmNum>0||combustivel>0)&&(
             <div style={{display:"flex",flexDirection:"column",gap:8,marginTop:2}}>
@@ -4807,7 +4876,7 @@ const Dashboard=({onNav,setShowCalc,setCalcMode,historicoFretes,jornadas=[],manu
   // Saudação no padrão do Financeiro: deixa explícito fretes vs jornadas (sem misturar o total)
   const textoSaudacaoMes=(qtdFretesMes===0&&qtdJornadasMes===0)
     ?"Nenhuma viagem este mês ainda"
-    :`${qtdFretesMes} ${qtdFretesMes===1?"viagem":"viagens"}${qtdJornadasMes>0?` + ${qtdJornadasMes} jornada${qtdJornadasMes===1?"":"s"}`:""} este mês · ${formatMoeda(receitaMes)}`;
+    :`${qtdFretesMes} ${qtdFretesMes===1?"viagem":"viagens"}${qtdJornadasMes>0?` + ${qtdJornadasMes} serviço${qtdJornadasMes===1?"":"s"}`:""} este mês · ${formatMoeda(receitaMes)}`;
   // Mesmo critério da aba Viagens: fretes + jornadas (total no histórico)
   const totalRegistrosViagens=totalFretes+(jornadas||[]).length;
   const subHistoricoViagens=totalRegistrosViagens===0?"Nenhuma viagem ainda":pluralRegistros(totalRegistrosViagens);
@@ -4864,8 +4933,8 @@ const Dashboard=({onNav,setShowCalc,setCalcMode,historicoFretes,jornadas=[],manu
       <button onClick={()=>onFecharDia?.()} style={{background:"#fff",border:`1.5px solid ${C.orange}33`,borderRadius:16,padding:"15px 18px",cursor:"pointer",display:"flex",alignItems:"center",gap:13,width:"100%",boxShadow:"0 2px 10px #1E3A8A0D",textAlign:"left"}}>
         <div style={{width:44,height:44,borderRadius:12,background:`linear-gradient(135deg,${C.navy},${C.navyMid})`,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,fontSize:20}}>🌙</div>
         <div style={{flex:1,minWidth:0}}>
-          <div style={{color:C.navy,fontWeight:800,fontSize:16,fontFamily:"'Sora',sans-serif"}}>Fechar minha jornada</div>
-          <div style={{color:C.muted,fontSize:12,marginTop:2}}>Uber, 99, iFood e outros · veja seu lucro real</div>
+          <div style={{color:C.navy,fontWeight:800,fontSize:16,fontFamily:"'Sora',sans-serif"}}>➕ Lançar serviço</div>
+          <div style={{color:C.muted,fontSize:12,marginTop:2}}>Registre cada serviço e veja seu lucro real</div>
         </div>
         <ArrowRightIcon size={16} color={C.orange}/>
       </button>
@@ -5437,7 +5506,7 @@ const Comparador=({historicoFretes,jornadas=[],onAddFrete,onUpdateFrete,onDelete
       {viagensMes.length>0&&(
         <div style={{display:"flex",flexDirection:"column",gap:12}}>
           <div style={{color:"#374151",fontSize:13,fontWeight:600,lineHeight:1.45,paddingBottom:8,borderBottom:`1px solid ${C.border}`}}>
-            {qtdFretes>0?`${qtdFretes} ${qtdFretes===1?"viagem":"viagens"}`:""}{qtdFretes>0&&qtdJornadas>0?" · ":""}{qtdJornadas>0?`${qtdJornadas} ${qtdJornadas===1?"jornada":"jornadas"}`:""} · Faturamento {formatMoeda(totalFatMes)} · Lucro {formatMoeda(totalLucroMes)}
+            {qtdFretes>0?`${qtdFretes} ${qtdFretes===1?"viagem":"viagens"}`:""}{qtdFretes>0&&qtdJornadas>0?" · ":""}{qtdJornadas>0?`${qtdJornadas} ${qtdJornadas===1?"serviço":"serviços"}`:""} · Faturamento {formatMoeda(totalFatMes)} · Lucro {formatMoeda(totalLucroMes)}
           </div>
           {viagensMes.map(h=>{
             const lucro=h.lucro||0;
@@ -5448,7 +5517,7 @@ const Comparador=({historicoFretes,jornadas=[],onAddFrete,onUpdateFrete,onDelete
                     style={{width:"100%",background:"none",border:"none",cursor:"pointer",padding:"14px 16px",textAlign:"left",display:"block"}}>
                     <div style={{color:C.navy,fontWeight:700,fontSize:14,lineHeight:1.35,display:"flex",alignItems:"center",gap:6,flexWrap:"wrap"}}>
                       <span>{servicoEmoji(h.servico)} {h.servico||"Jornada"}</span>
-                      <span style={{fontSize:10,fontWeight:700,color:C.green,background:C.greenLight,borderRadius:6,padding:"2px 7px"}}>Fechamento do dia</span>
+                      <span style={{fontSize:10,fontWeight:700,color:C.green,background:C.greenLight,borderRadius:6,padding:"2px 7px"}}>Serviço</span>
                     </div>
                     <div style={{color:C.muted,fontSize:12,marginTop:4}}>
                       {jornadaDataHora(h)} · {h.km||0} km
@@ -5691,7 +5760,7 @@ const Comparador=({historicoFretes,jornadas=[],onAddFrete,onUpdateFrete,onDelete
         const lucroKmJ=km>0?roundMoney(lucro/km):0;
         const pos=lucro>=0;
         const dataJ=jornadaDataHora(j);
-        const msg=`${servicoEmoji(j.servico)} *${j.servico||"Jornada"}* — Fechamento do dia\n\n📅 ${dataJ}\n🛣️ ${km} km\n⛽ Combustível: ${freteMoeda(j.combustivelCalculado||0)}\n🅿️ Pedágio/outros: ${freteMoeda(j.pedagioOutros||0)}${(j.custoVeiculo||0)>0?`\n🚗 Desgaste do veículo: ${freteMoeda(j.custoVeiculo)}`:""}\n💸 Custo total: ${freteMoeda(j.custoTotal||0)}\n💰 Recebido: ${freteMoeda(j.valorRecebido||0)}\n🟢 Lucro: ${freteMoeda(lucro)}${j.observacoes?`\n📝 Obs: ${j.observacoes}`:""}\n\n_Gerado pelo LogRotas_`;
+        const msg=`${servicoEmoji(j.servico)} *${j.servico||"Serviço"}*\n\n📅 ${dataJ}\n🛣️ ${km} km\n⛽ Combustível: ${freteMoeda(j.combustivelCalculado||0)}\n🅿️ Pedágio/outros: ${freteMoeda(j.pedagioOutros||0)}${(j.custoVeiculo||0)>0?`\n🚗 Desgaste do veículo: ${freteMoeda(j.custoVeiculo)}`:""}\n💸 Custo total: ${freteMoeda(j.custoTotal||0)}\n💰 Recebido: ${freteMoeda(j.valorRecebido||0)}\n🟢 Lucro: ${freteMoeda(lucro)}${j.observacoes?`\n📝 Obs: ${j.observacoes}`:""}\n\n_Gerado pelo LogRotas_`;
         return(
           <ModalWrap maxW={440}>
             <div style={{position:"relative",marginBottom:16}}>
@@ -7050,7 +7119,7 @@ const Financeiro=({historicoFretes,manutencoes,despesas=[],jornadas=[],uid,metaM
       const chave=(d,h)=>{const p=String(d||"").split("/");return `${p[2]||""}${p[1]||""}${p[0]||""}${h||""}`;};
       const lancamentos=[
         ...fretesMes.map(f=>({data:f.date,hora:f.hora||"",servico:"Frete",km:Number(f.distance)||0,valor:Number(f.freteSugerido)||0,custo:Number(f.custoTotal)||0,lucro:f.lucro!=null?Number(f.lucro)||0:roundMoney((Number(f.freteSugerido)||0)-(Number(f.custoTotal)||0))})),
-        ...jornadasMes.map(j=>({data:j.date,hora:j.hora||"",servico:(j.servico||"Jornada").trim()||"Jornada",km:Number(j.km)||0,valor:Number(j.valorRecebido)||0,custo:Number(j.custoTotal)||0,lucro:j.lucro!=null?Number(j.lucro)||0:roundMoney((Number(j.valorRecebido)||0)-(Number(j.custoTotal)||0))})),
+        ...jornadasMes.map(j=>({data:j.date,hora:j.hora||"",servico:(j.servico||"Serviço").trim()||"Serviço",km:Number(j.km)||0,valor:Number(j.valorRecebido)||0,custo:Number(j.custoTotal)||0,lucro:j.lucro!=null?Number(j.lucro)||0:roundMoney((Number(j.valorRecebido)||0)-(Number(j.custoTotal)||0))})),
       ].sort((a,b)=>chave(a.data,a.hora).localeCompare(chave(b.data,b.hora)));
       await saveFinanceiroPdf({
         mesLabel:MESES_PT[mesSel],ano:anoSel,mesNum:mesSel+1,
@@ -7303,7 +7372,7 @@ const Financeiro=({historicoFretes,manutencoes,despesas=[],jornadas=[],uid,metaM
           )}
         </div>
         <div style={{color:"#93C5FD",fontSize:12,marginTop:10}}>
-          {pctMeta.toLocaleString("pt-BR",{maximumFractionDigits:0})}% da meta concluída · Baseado no faturamento de fretes e jornadas
+          {pctMeta.toLocaleString("pt-BR",{maximumFractionDigits:0})}% da meta concluída · Baseado no faturamento de fretes e serviços
         </div>
       </div>
 
@@ -7333,7 +7402,7 @@ const Financeiro=({historicoFretes,manutencoes,despesas=[],jornadas=[],uid,metaM
 
           {/* Cards principais */}
           <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:11}}>
-            <Metric label="Receita bruta" value={formatMoeda(totalReceita)} sub={`${fretesMes.length} ${fretesMes.length===1?"viagem":"viagens"}${jornadasMes.length>0?` + ${jornadasMes.length} jornada${jornadasMes.length===1?"":"s"}`:""}`} trend="up" icon={TrendingUpIcon} color={C.green} bg={C.greenLight}/>
+            <Metric label="Receita bruta" value={formatMoeda(totalReceita)} sub={`${fretesMes.length} ${fretesMes.length===1?"viagem":"viagens"}${jornadasMes.length>0?` + ${jornadasMes.length} serviço${jornadasMes.length===1?"":"s"}`:""}`} trend="up" icon={TrendingUpIcon} color={C.green} bg={C.greenLight}/>
             <Metric label="Custo das viagens" value={formatMoeda(totalCusto)} sub={`combustível + pedágio + desgaste${custoDet.arla>0?" + ARLA":""}`} trend="down" icon={TrendingDownIcon} color={C.red} bg={C.redLight} onClick={()=>setShowCustoDet(true)}/>
           </div>
 
@@ -7360,7 +7429,7 @@ const Financeiro=({historicoFretes,manutencoes,despesas=[],jornadas=[],uid,metaM
                     <div style={{width:38,height:38,borderRadius:10,background:C.greenLight,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,fontSize:18}}>{g.emoji}</div>
                     <div style={{flex:1,minWidth:0}}>
                       <div style={{color:C.navy,fontWeight:700,fontSize:14}}>{g.servico}</div>
-                      <div style={{color:C.muted,fontSize:12,marginTop:2}}>{g.tipo==="frete"?`${g.qtd} ${g.qtd===1?"viagem":"viagens"}`:`${g.qtd} ${g.qtd===1?"jornada":"jornadas"}`} · {formatKm(g.km)} km · custo {formatMoeda(g.custo)}</div>
+                      <div style={{color:C.muted,fontSize:12,marginTop:2}}>{g.tipo==="frete"?`${g.qtd} ${g.qtd===1?"viagem":"viagens"}`:`${g.qtd} ${g.qtd===1?"serviço":"serviços"}`} · {formatKm(g.km)} km · custo {formatMoeda(g.custo)}</div>
                     </div>
                     <div style={{textAlign:"right",flexShrink:0}}>
                       <div style={{color:C.green,fontWeight:800,fontSize:15,fontFamily:"'Sora',sans-serif",whiteSpace:"nowrap"}}>{formatMoeda(g.receita)}</div>
@@ -7395,7 +7464,7 @@ const Financeiro=({historicoFretes,manutencoes,despesas=[],jornadas=[],uid,metaM
                 <div style={{color:C.green,fontWeight:900,fontSize:22,fontFamily:"'Sora',sans-serif",lineHeight:1,whiteSpace:"nowrap"}}>
                   {formatMoeda(totalReceita)}
                 </div>
-                <div style={{color:C.muted,fontSize:13,marginTop:6}}>{/* V382 — viagens (fretes) e jornadas separadas, como no card de receita */}{[fretesMes.length>0&&`${fretesMes.length} ${fretesMes.length===1?"viagem":"viagens"}`,jornadasMes.length>0&&`${jornadasMes.length} ${jornadasMes.length===1?"jornada":"jornadas"}`].filter(Boolean).join(" + ")||"Nenhum lançamento"}</div>
+                <div style={{color:C.muted,fontSize:13,marginTop:6}}>{/* V382 — viagens (fretes) e jornadas separadas, como no card de receita */}{[fretesMes.length>0&&`${fretesMes.length} ${fretesMes.length===1?"viagem":"viagens"}`,jornadasMes.length>0&&`${jornadasMes.length} ${jornadasMes.length===1?"serviço":"serviços"}`].filter(Boolean).join(" + ")||"Nenhum lançamento"}</div>
               </div>
             </Card>
             );
@@ -7647,14 +7716,14 @@ const Perfil=({uid,perfil,setPerfil,onLimpar,onNav})=>{
             {p:"Preciso otimizar sempre?",r:"Não. Se sua rota já vem pronta (como Shopee ou Amazon), use \"Usar rota como está\" — o app carrega os endereços na ordem original e não gasta suas otimizações."},
             {p:"O que acontece se eu marcar \"não entregue\"?",r:"Você escolhe o motivo (cliente ausente, recusou, endereço não encontrado ou outro) e a entrega fica registrada, ajudando na sua prestação de contas."},
           ]},
-          {cat:"🌙 Fechamento do Dia",perguntas:[
-            {p:"Pra que serve o \"Fechar meu dia\"?",r:"É para quem roda em apps. Você registra os km e os ganhos do dia, o app calcula o combustível pelo consumo do seu perfil e mostra seu lucro real, já lançado no Financeiro."},
-            {p:"Qual a diferença entre viagem e jornada?",r:"Viagem (ou Frete) é um trajeto com origem e destino. Jornada é o seu dia de trabalho em apps como Uber e iFood, registrado pelo \"Fechar meu dia\". As duas aparecem juntas em Viagens."},
+          {cat:"➕ Lançar serviço",perguntas:[
+            {p:"Pra que serve o \"Lançar serviço\"?",r:"Para registrar cada trabalho feito (um guincho, uma corrida, um dia de app). Você informa o km e o valor do serviço; o app desconta a porcentagem da empresa, calcula o combustível pelo km e mostra o lucro real."},
+            {p:"Qual a diferença entre viagem e serviço?",r:"Viagem (ou Frete) é um trajeto calculado com origem e destino. Serviço é um trabalho registrado pelo \"Lançar serviço\". Os dois aparecem juntos em Viagens e no Financeiro."},
           ]},
           {cat:"💰 Financeiro",perguntas:[
-            {p:"Como meu lucro é calculado?",r:"É a soma dos ganhos de fretes e jornadas do mês, menos os custos das viagens (combustível, pedágio, ARLA), menos manutenções e despesas do mês."},
+            {p:"Como meu lucro é calculado?",r:"É a soma dos ganhos de fretes e serviços do mês, menos os custos das viagens (combustível, pedágio, ARLA), menos manutenções e despesas do mês."},
             {p:"Por que meu histórico está vazio?",r:"O histórico mostra o mês selecionado. Use \"Anterior\" e \"Próximo\" para navegar entre os meses. Fretes e jornadas só aparecem depois de salvos."},
-            {p:"Como funciona a meta mensal?",r:"Você define uma meta de faturamento no Financeiro. A barra mostra quanto já recebeu de fretes e jornadas no mês selecionado e quanto falta para bater a meta."},
+            {p:"Como funciona a meta mensal?",r:"Você define uma meta de faturamento no Financeiro. A barra mostra quanto já recebeu de fretes e serviços no mês selecionado e quanto falta para bater a meta."},
           ]},
           {cat:"🔧 Manutenção e Documentos",perguntas:[
             {p:"Como funcionam os alertas de manutenção?",r:"Ao registrar uma manutenção, você informa o km atual e o app calcula quando será a próxima, avisando você quando estiver chegando perto."},
