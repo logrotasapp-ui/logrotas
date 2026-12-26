@@ -180,7 +180,7 @@ import {
 
 // ── OPENROUTESERVICE — autocomplete e distância real ─────────────────────────
 // ── SISTEMA DE INDICAÇÃO ─────────────────────────────────────────────────────
-const APP_VERSION="v386";
+const APP_VERSION="v387";
 const SUPORTE_EMAIL="suporte@logrotas.com.br";
 const PEDAGIO_AVISO_RESULTADO="Pedágio estimado pelo Google. Pode haver variação — confirme o valor da praça.";
 const PAGE_SWIPE_ORDER=["dashboard","financeiro","despesas","comparador","manutencao","documentos","perfil"];
@@ -4429,7 +4429,7 @@ const ULTIMO_VEICULO_FECH_KEY="logrotas_ultimo_veiculo_fechamento";
 const lerUltimoVeiculoFech=()=>{try{return localStorage.getItem(ULTIMO_VEICULO_FECH_KEY)||"";}catch{return "";}};
 const gravarUltimoVeiculoFech=(id)=>{try{localStorage.setItem(ULTIMO_VEICULO_FECH_KEY,id);}catch{/* ignore */}};
 
-const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],jornadas=[],onSalvar,onClose})=>{
+const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],setVehicles,jornadas=[],onSalvar,onClose})=>{
   const servicosCustom=Array.isArray(perfil?.servicosFechamento)?perfil.servicosFechamento:[];
   // V386 — Uber/99/iFood podem ser escondidos por quem não usa
   const servicosOcultos=(Array.isArray(perfil?.servicosOcultos)?perfil.servicosOcultos:[]).map(s=>String(s).toLowerCase());
@@ -4485,10 +4485,28 @@ const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],jornadas=[],onSalvar,onCl
   const precoAuto=veiculoSel?.electric?parseNumeroBR(veiculoSel?.kwh)||0:precoLitroCompart;
   const[showVeicEdit,setShowVeicEdit]=useState(false);
   const[precoEdit,setPrecoEdit]=useState("");
+  const[consumoEdit,setConsumoEdit]=useState("");
   const[showObs,setShowObs]=useState(false);
+  // V387 — ao abrir/trocar veículo no painel, mostra o km/L (ou R$/kWh) dele
+  useEffect(()=>{
+    if(!showVeicEdit||!veiculoSel)return;
+    const v=veiculoSel.electric?veiculoSel.kwh:veiculoSel.consumption;
+    setConsumoEdit(Number(v)>0?String(v).replace(".",","):"");
+  },[showVeicEdit,veiculoId]);// eslint-disable-line react-hooks/exhaustive-deps
   const confirmarVeiculoPreco=async()=>{
     setShowVeicEdit(false);
     setCombustivelEditado(false);
+    // V387 — km/L (ou preço do kWh) salvo no próprio veículo de Meu Veículo
+    const novoConsumo=parseNumeroBR(consumoEdit)||0;
+    const campo=veiculoSel?.electric?"kwh":"consumption";
+    if(veiculoSel&&setVehicles&&novoConsumo>0&&novoConsumo!==Number(veiculoSel[campo])){
+      setVehicles(vs=>{
+        const next=vs.map(x=>x.id===veiculoSel.id?{...x,[campo]:novoConsumo}:x);
+        writeVehiclesLocalCache(next);
+        if(uid)void saveUserVehicles(uid,next).catch(()=>{/* offline: localStorage já salvo */});
+        return next;
+      });
+    }
     if(veiculoSel?.electric)return;
     const novo=roundMoney(parseNumeroBR(precoEdit)||0);
     if(novo<=0||novo===roundMoney(precoLitroCompart))return;
@@ -4643,7 +4661,7 @@ const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],jornadas=[],onSalvar,onCl
 
   return(
     <ModalWrap maxW={460}>
-      <ModalHeader title="➕ Lançar serviço" sub="Registre o serviço e veja seu lucro real" icon={DollarSignIcon} iconColor={C.navy} onClose={onClose}/>
+      <ModalHeader title="Lançar serviço" sub="Registre o serviço e veja seu lucro real" icon={PlusIcon} iconColor={C.orange} onClose={onClose}/>
       <ModalFormLayout footer={
         <PrimaryBtn onClick={()=>salvar(false)} variant="navy" disabled={salvando} style={{width:"100%"}}>
           {salvando?"Salvando…":"Salvar serviço →"}
@@ -4745,9 +4763,12 @@ const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],jornadas=[],onSalvar,onCl
                   })}
                 </div>
               </div>
-              {!veiculoSel?.electric&&(
-                <Field label="Preço do litro" value={precoEdit} onChange={setPrecoEdit} prefix="R$" hint="Também atualiza a calculadora de frete."/>
-              )}
+              {veiculoSel?.electric
+                ?<Field label="Preço do kWh" value={consumoEdit} onChange={setConsumoEdit} prefix="R$" hint="Também atualiza o veículo em Meu Veículo."/>
+                :<>
+                  <Field label="Consumo do veículo" value={consumoEdit} onChange={v=>setConsumoEdit(String(v).replace(/[^\d,.]/g,""))} suffix="km/L" hint="Também atualiza o veículo em Meu Veículo."/>
+                  <Field label="Preço do litro" value={precoEdit} onChange={setPrecoEdit} prefix="R$" hint="Também atualiza a calculadora de frete."/>
+                </>}
               <PrimaryBtn onClick={confirmarVeiculoPreco} small style={{alignSelf:"flex-end"}}>OK</PrimaryBtn>
             </div>
           )}
@@ -4931,9 +4952,10 @@ const Dashboard=({onNav,setShowCalc,setCalcMode,historicoFretes,jornadas=[],manu
 
       {/* V291 — Fechamento do Dia */}
       <button onClick={()=>onFecharDia?.()} style={{background:"#fff",border:`1.5px solid ${C.orange}33`,borderRadius:16,padding:"15px 18px",cursor:"pointer",display:"flex",alignItems:"center",gap:13,width:"100%",boxShadow:"0 2px 10px #1E3A8A0D",textAlign:"left"}}>
-        <div style={{width:44,height:44,borderRadius:12,background:`linear-gradient(135deg,${C.navy},${C.navyMid})`,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,fontSize:20}}>🌙</div>
+        {/* V387 — ícone no mesmo estilo dos atalhos (sai a lua do antigo "Fechar meu dia") */}
+        <div style={{width:44,height:44,borderRadius:12,background:C.orange+"18",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}><PlusIcon size={22} color={C.orange}/></div>
         <div style={{flex:1,minWidth:0}}>
-          <div style={{color:C.navy,fontWeight:800,fontSize:16,fontFamily:"'Sora',sans-serif"}}>➕ Lançar serviço</div>
+          <div style={{color:C.navy,fontWeight:800,fontSize:16,fontFamily:"'Sora',sans-serif"}}>Lançar serviço</div>
           <div style={{color:C.muted,fontSize:12,marginTop:2}}>Registre cada serviço e veja seu lucro real</div>
         </div>
         <ArrowRightIcon size={16} color={C.orange}/>
@@ -8824,7 +8846,7 @@ export default function App(){
       {showCalc&&calcMode==="viagem"&&<TripCalcModal onClose={()=>handleCalcModalClose()} onConcluido={handleCalcConcluida} vehicles={vehicles}/>}
       {showCalc&&calcMode==="frete"&&<RouteCalcModal onClose={()=>handleCalcModalClose()} onConcluido={handleCalcConcluida} vehicles={vehicles} valorKmPadrao={valorKm} adicionalPadrao={adicionalFixo} onSalvarHistorico={handleAddFrete} perfil={perfil} uid={firebaseUser?.uid}/>}
       {showCalc&&calcMode==="otimizar"&&<OtimizarEntregasModal uid={firebaseUser?.uid} resumeNavigation={resumeNav} onNavigationResumed={()=>setResumeNav(false)} onClose={()=>handleCalcModalClose(()=>setResumeNav(false))} onConcluido={handleCalcConcluida} perfil={perfil} plan={plan}/>}
-      {showFechamento&&<FechamentoDia uid={firebaseUser?.uid} perfil={perfil} setPerfil={setPerfil} vehicles={vehicles} jornadas={jornadas} onSalvar={handleSaveJornada} onClose={()=>setShowFechamento(false)}/>}
+      {showFechamento&&<FechamentoDia uid={firebaseUser?.uid} perfil={perfil} setPerfil={setPerfil} vehicles={vehicles} setVehicles={setVehicles} jornadas={jornadas} onSalvar={handleSaveJornada} onClose={()=>setShowFechamento(false)}/>}
       <AvaliacaoAppModal
         open={!!showAvaliacaoModal}
         origem={showAvaliacaoModal?.origem}
