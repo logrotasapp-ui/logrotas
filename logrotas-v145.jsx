@@ -180,7 +180,7 @@ import {
 
 // ── OPENROUTESERVICE — autocomplete e distância real ─────────────────────────
 // ── SISTEMA DE INDICAÇÃO ─────────────────────────────────────────────────────
-const APP_VERSION="v387";
+const APP_VERSION="v388";
 const SUPORTE_EMAIL="suporte@logrotas.com.br";
 const PEDAGIO_AVISO_RESULTADO="Pedágio estimado pelo Google. Pode haver variação — confirme o valor da praça.";
 const PAGE_SWIPE_ORDER=["dashboard","financeiro","despesas","comparador","manutencao","documentos","perfil"];
@@ -4833,7 +4833,41 @@ const FechamentoDia=({uid,perfil,setPerfil,vehicles=[],setVehicles,jornadas=[],o
 };
 
 // ── DASHBOARD ─────────────────────────────────────────────────────────────────
+// V388 — "olhinho": esconde valores em dinheiro (Início + Financeiro), mesma escolha nas duas telas
+const formatMoedaBase=(v)=>formatMoeda(v);
+const formatMoedaKmBase=(v)=>formatMoedaKm(v);
+const freteMoedaBase=(v)=>freteMoeda(v);
+const freteMoedaKmBase=(v)=>freteMoedaKm(v);
+const VALORES_OCULTOS_KEY="logrotas_valores_ocultos";
+const VALORES_OCULTOS_EVT="logrotas:valores-ocultos";
+const MASCARA_MOEDA="R$ ••••";
+const useValoresOcultos=()=>{
+  const[oculto,setOculto]=useState(()=>{try{return localStorage.getItem(VALORES_OCULTOS_KEY)==="1";}catch{return false;}});
+  useEffect(()=>{
+    const h=e=>setOculto(!!e.detail);
+    window.addEventListener(VALORES_OCULTOS_EVT,h);
+    return()=>window.removeEventListener(VALORES_OCULTOS_EVT,h);
+  },[]);
+  const alternar=useCallback(()=>{
+    setOculto(prev=>{
+      const n=!prev;
+      try{localStorage.setItem(VALORES_OCULTOS_KEY,n?"1":"0");}catch{/* ignore */}
+      setTimeout(()=>window.dispatchEvent(new CustomEvent(VALORES_OCULTOS_EVT,{detail:n})),0);
+      return n;
+    });
+  },[]);
+  return[oculto,alternar];
+};
+const BotaoOlho=({oculto,onClick})=>(
+  <button type="button" onClick={onClick} aria-label={oculto?"Mostrar valores":"Esconder valores"}
+    style={{background:C.navy+"12",border:"none",borderRadius:10,width:36,height:36,display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",flexShrink:0}}>
+    {oculto?<EyeOffIcon size={18} color={C.navy}/>:<EyeIcon size={18} color={C.navy}/>}
+  </button>
+);
+
 const Dashboard=({onNav,setShowCalc,setCalcMode,historicoFretes,jornadas=[],manutencoes,docs,despesas=[],perfil,onNovoChecklist,onUltimosChecklists,ultimosAvulsosCount=0,avulsosEmAndamento=[],onRetomarChecklist,onFecharDia,erroHistoricoSync})=>{
+  const[valoresOcultos,alternarValores]=useValoresOcultos();
+  const formatMoeda=v=>valoresOcultos?MASCARA_MOEDA:formatMoedaBase(v); // V388
   const[showReferralSoon,setShowReferralSoon]=useState(false);
   const[toastIndicacao,setToastIndicacao]=useState("");
   const showToastIndicacao=(msg)=>{
@@ -4916,7 +4950,10 @@ const Dashboard=({onNav,setShowCalc,setCalcMode,historicoFretes,jornadas=[],manu
         </div>
       )}
       <div>
-        <div style={{color:C.navy,fontSize:20,fontWeight:800,fontFamily:"'Sora',sans-serif",marginBottom:6}}>{saudacao}, {nomeMotorista}! 👋</div>
+        <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,marginBottom:6}}>
+          <div style={{color:C.navy,fontSize:20,fontWeight:800,fontFamily:"'Sora',sans-serif"}}>{saudacao}, {nomeMotorista}! 👋</div>
+          <BotaoOlho oculto={valoresOcultos} onClick={alternarValores}/>
+        </div>
         <div style={{color:C.text2,fontSize:14,fontWeight:600,lineHeight:1.45,marginBottom:12}}>
           {textoSaudacaoMes}
         </div>
@@ -7032,6 +7069,12 @@ const calcSaldoMes=(historicoFretes,manutencoes,despesas,jornadas,m,a)=>{
 };
 
 const Financeiro=({historicoFretes,manutencoes,despesas=[],jornadas=[],uid,metaMes,setMetaMes})=>{
+  // V388 — olhinho: só a exibição muda; o PDF usa os números reais
+  const[valoresOcultos,alternarValores]=useValoresOcultos();
+  const formatMoeda=v=>valoresOcultos?MASCARA_MOEDA:formatMoedaBase(v);
+  const formatMoedaKm=v=>valoresOcultos?`${MASCARA_MOEDA}/km`:formatMoedaKmBase(v);
+  const freteMoeda=v=>valoresOcultos?MASCARA_MOEDA:freteMoedaBase(v);
+  const freteMoedaKm=v=>valoresOcultos?`${MASCARA_MOEDA}/km`:freteMoedaKmBase(v);
   const hoje=new Date();
   // V291 — jornadas (Fechamento do dia) usam campo `data`; normaliza p/ reusar filtros por `date`.
   const jornadasN=normalizarJornadasDate(jornadas);
@@ -7333,6 +7376,7 @@ const Financeiro=({historicoFretes,manutencoes,despesas=[],jornadas=[],uid,metaM
       {/* Cabeçalho */}
       <div style={{display:"flex",alignItems:"center",justifyContent:"space-between"}}>
         <h1 style={{color:C.navy,fontSize:22,fontWeight:900,fontFamily:"'Sora',sans-serif",margin:0}}>Financeiro</h1>
+        <BotaoOlho oculto={valoresOcultos} onClick={alternarValores}/>
       </div>
 
       {/* Navegação mês anterior / próximo */}
