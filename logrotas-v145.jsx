@@ -99,7 +99,7 @@ import {
   shareDeliveryReportEmail,
   sharePdfFileViaSystem,
 } from "./src/services/deliveryReportPdf.js";
-import { saveFinanceiroPdf } from "./src/services/financeiroPdf.js";
+import { saveFinanceiroPdf, saveFinanceiroAnualPdf } from "./src/services/financeiroPdf.js";
 import { clearFirestoreLocalCache } from "./src/firebase.js";
 import {
   readNavigationSession,
@@ -165,6 +165,7 @@ import {
   updateHistoryItem,
   deleteHistoryItem,
   HISTORY_COLLECTIONS,
+  loadFullHistoryForReport,
 } from "./src/services/userHistoryService.js";
 import {
   CheckIcon, XIcon, ZapIcon, UsersIcon, StarIcon,
@@ -180,7 +181,7 @@ import {
 
 // ── OPENROUTESERVICE — autocomplete e distância real ─────────────────────────
 // ── SISTEMA DE INDICAÇÃO ─────────────────────────────────────────────────────
-const APP_VERSION="v388";
+const APP_VERSION="v389";
 const SUPORTE_EMAIL="suporte@logrotas.com.br";
 const PEDAGIO_AVISO_RESULTADO="Pedágio estimado pelo Google. Pode haver variação — confirme o valor da praça.";
 const PAGE_SWIPE_ORDER=["dashboard","financeiro","despesas","comparador","manutencao","documentos","perfil"];
@@ -4838,6 +4839,7 @@ const formatMoedaBase=(v)=>formatMoeda(v);
 const formatMoedaKmBase=(v)=>formatMoedaKm(v);
 const freteMoedaBase=(v)=>freteMoeda(v);
 const freteMoedaKmBase=(v)=>freteMoedaKm(v);
+const formatGraficoLucroBase=(v)=>formatGraficoLucro(v);
 const VALORES_OCULTOS_KEY="logrotas_valores_ocultos";
 const VALORES_OCULTOS_EVT="logrotas:valores-ocultos";
 const MASCARA_MOEDA="R$ ••••";
@@ -4933,8 +4935,10 @@ const Dashboard=({onNav,setShowCalc,setCalcMode,historicoFretes,jornadas=[],manu
     ?"Nenhuma viagem este mês ainda"
     :`${qtdFretesMes} ${qtdFretesMes===1?"viagem":"viagens"}${qtdJornadasMes>0?` + ${qtdJornadasMes} serviço${qtdJornadasMes===1?"":"s"}`:""} este mês · ${formatMoeda(receitaMes)}`;
   // Mesmo critério da aba Viagens: fretes + jornadas (total no histórico)
-  const totalRegistrosViagens=totalFretes+(jornadas||[]).length;
-  const subHistoricoViagens=totalRegistrosViagens===0?"Nenhuma viagem ainda":pluralRegistros(totalRegistrosViagens);
+  // V389 — conta só o ano atual (zera todo 1º de janeiro; anos anteriores continuam no Histórico)
+  const anoDe=d=>{const p=String(d||"").split("/");return Number(p[2])||null;};
+  const registrosAno=(historicoFretes||[]).filter(f=>anoDe(f.date)===anoAtual).length+(jornadas||[]).filter(j=>anoDe(j.data||j.date)===anoAtual).length;
+  const subHistoricoViagens=registrosAno===0?`Nenhum registro em ${anoAtual}`:`${registrosAno} ${registrosAno===1?"registro":"registros"} em ${anoAtual}`;
   const maintMesAtual=filtrarPorMesData(maintList,mesAtual,anoAtual);
   const despMesAtual=filtrarPorMesData(despList,mesAtual,anoAtual);
   const temMovimentoFinanceiroMes=qtdFretesMes>0||qtdJornadasMes>0||maintMesAtual.length>0||despMesAtual.length>0;
@@ -7075,6 +7079,7 @@ const Financeiro=({historicoFretes,manutencoes,despesas=[],jornadas=[],uid,metaM
   const formatMoedaKm=v=>valoresOcultos?`${MASCARA_MOEDA}/km`:formatMoedaKmBase(v);
   const freteMoeda=v=>valoresOcultos?MASCARA_MOEDA:freteMoedaBase(v);
   const freteMoedaKm=v=>valoresOcultos?`${MASCARA_MOEDA}/km`:freteMoedaKmBase(v);
+  const formatGraficoLucro=v=>valoresOcultos?"••••":formatGraficoLucroBase(v); // V389
   const hoje=new Date();
   // V291 — jornadas (Fechamento do dia) usam campo `data`; normaliza p/ reusar filtros por `date`.
   const jornadasN=normalizarJornadasDate(jornadas);
@@ -7091,6 +7096,8 @@ const Financeiro=({historicoFretes,manutencoes,despesas=[],jornadas=[],uid,metaM
   const[salvandoMeta,setSalvandoMeta]=useState(false);
   const[showCustoDet,setShowCustoDet]=useState(false);
   const[gerandoPdf,setGerandoPdf]=useState(false);
+  const[showPdfAno,setShowPdfAno]=useState(false);
+  const[gerandoPdfAno,setGerandoPdfAno]=useState(false);
 
   const prevMes=()=>{if(mesSel===0){setMesSel(11);setAnoSel(a=>a-1);}else setMesSel(m=>m-1);};
   const nextMes=()=>{if(mesSel===11){setMesSel(0);setAnoSel(a=>a+1);}else setMesSel(m=>m+1);};
@@ -7198,6 +7205,73 @@ const Financeiro=({historicoFretes,manutencoes,despesas=[],jornadas=[],uid,metaM
       alert("Não foi possível gerar o PDF. Tente novamente.");
     }finally{
       setGerandoPdf(false);
+    }
+  };
+
+  // V389 — PDF do ano: busca o histórico inteiro no banco (não depende da janela de 400 dias)
+  const anosComDados=(()=>{
+    const anos=new Set([hoje.getFullYear()]);
+    [...(historicoFretes||[]),...jornadasN].forEach(x=>{const a=Number(String(x.date||"").split("/")[2]);if(a>2000)anos.add(a);});
+    return [...anos].sort((a,b)=>b-a);
+  })();
+  const exportarPdfAno=async(ano)=>{
+    if(gerandoPdfAno)return;
+    setGerandoPdfAno(true);
+    try{
+      let fretesT=historicoFretes||[],jornT=jornadas||[],despT=despesas||[],manT=manutencoes||[];
+      if(uid){
+        const full=await loadFullHistoryForReport(uid);
+        fretesT=full.fretes;jornT=full.jornadas;despT=full.despesas;manT=full.manutencao;
+      }
+      const jN=normalizarJornadasDate(jornT);
+      const dBase=(despT||[]).filter(d=>!d.jornadaId);
+      const n=v=>Number(v)||0;
+      const meses=[];let custos={combustivel:0,pedagio:0,arla:0,desgaste:0};
+      const ganhosMap={};
+      let totCustoViag=0,totManut=0,totDesp=0;
+      for(let m=0;m<12;m++){
+        const fM=filtrarPorMesData(fretesT,m,ano),jM=filtrarPorMesData(jN,m,ano);
+        const manM=filtrarPorMesData(manT,m,ano),dM=filtrarPorMesData(dBase,m,ano);
+        const receita=roundMoney(fM.reduce((a,f)=>a+n(f.freteSugerido),0)+jM.reduce((a,j)=>a+n(j.valorRecebido),0));
+        const custo=roundMoney(fM.reduce((a,f)=>a+n(f.custoTotal),0)+jM.reduce((a,j)=>a+n(j.custoTotal),0));
+        const manut=roundMoney(manM.reduce((a,x)=>a+n(x.cost),0)),desp=roundMoney(dM.reduce((a,x)=>a+n(x.valor),0));
+        const kmM=fM.reduce((a,f)=>a+n(f.distance),0)+jM.reduce((a,j)=>a+n(j.km),0);
+        totCustoViag+=custo;totManut+=manut;totDesp+=desp;
+        meses.push({mes:MESES_PT[m],receita,custo,manutDesp:roundMoney(manut+desp),saldo:roundMoney(receita-custo-manut-desp),km:kmM,qtd:fM.length+jM.length});
+        fM.forEach(f=>{
+          custos.combustivel+=n(f.energyCost??f.custoComb??f.combustivelCost);custos.pedagio+=n(f.tollCost??f.pedagio??f.pedagioTotal);
+          custos.arla+=n(f.arlaCost);custos.desgaste+=n(f.custoVeiculo);
+          const g=ganhosMap.Frete||(ganhosMap.Frete={servico:"Frete",qtd:0,km:0,receita:0,custo:0});
+          g.qtd++;g.km+=n(f.distance);g.receita+=n(f.freteSugerido);g.custo+=n(f.custoTotal);
+        });
+        jM.forEach(j=>{
+          custos.combustivel+=n(j.combustivelCalculado);custos.pedagio+=n(j.pedagioOutros);custos.desgaste+=n(j.custoVeiculo);
+          const nome=(j.servico||"Outro").trim()||"Outro";
+          const g=ganhosMap[nome]||(ganhosMap[nome]={servico:nome,qtd:0,km:0,receita:0,custo:0});
+          g.qtd++;g.km+=n(j.km);g.receita+=n(j.valorRecebido);g.custo+=n(j.custoTotal);
+        });
+      }
+      const receitaAno=roundMoney(meses.reduce((a,m)=>a+m.receita,0));
+      const kmAno=meses.reduce((a,m)=>a+m.km,0);
+      const qtdAno=meses.reduce((a,m)=>a+m.qtd,0);
+      if(qtdAno===0){alert(`Nenhum lançamento em ${ano}.`);return;}
+      totCustoViag=roundMoney(totCustoViag);
+      const saldoAno=roundMoney(receitaAno-totCustoViag-totManut-totDesp);
+      custos={combustivel:roundMoney(custos.combustivel),pedagio:roundMoney(custos.pedagio),arla:roundMoney(custos.arla),desgaste:roundMoney(custos.desgaste)};
+      custos.semDetalhamento=roundMoney(totCustoViag-(custos.combustivel+custos.pedagio+custos.arla+custos.desgaste));
+      await saveFinanceiroAnualPdf({
+        ano,
+        resumo:{receita:receitaAno,custo:totCustoViag,manutencoes:roundMoney(totManut),despesas:roundMoney(totDesp),saldo:saldoAno,km:kmAno,
+          receitaKm:kmAno>0?roundMoney(receitaAno/kmAno):0,margemPct:receitaAno>0?roundMoney(saldoAno/receitaAno*100):null,qtd:qtdAno},
+        meses,custos,
+        ganhos:Object.values(ganhosMap).map(g=>({...g,receita:roundMoney(g.receita),custo:roundMoney(g.custo),liquido:roundMoney(g.receita-g.custo)})).sort((a,b)=>b.receita-a.receita),
+      });
+      setShowPdfAno(false);
+    }catch(err){
+      console.error("[V389] erro ao gerar PDF anual",err);
+      alert("Não foi possível gerar o PDF do ano. Verifique a internet e tente novamente.");
+    }finally{
+      setGerandoPdfAno(false);
     }
   };
 
@@ -7395,6 +7469,26 @@ const Financeiro=({historicoFretes,manutencoes,despesas=[],jornadas=[],uid,metaM
         style={{width:"100%",padding:"11px",background:C.surface,border:`1px solid ${C.border}`,borderRadius:12,cursor:gerandoPdf||qtdLancamentosMes===0?"not-allowed":"pointer",color:qtdLancamentosMes===0?C.muted:C.navy,fontWeight:700,fontSize:13,fontFamily:"'Sora',sans-serif",display:"flex",alignItems:"center",justifyContent:"center",gap:8,opacity:qtdLancamentosMes===0?0.6:1}}>
         📄 {gerandoPdf?"Gerando PDF…":qtdLancamentosMes===0?"Sem lançamentos neste mês":`Exportar PDF de ${MESES_PT[mesSel]}`}
       </button>
+      {/* V389 — PDF do ano */}
+      <button type="button" onClick={()=>setShowPdfAno(true)}
+        style={{width:"100%",marginTop:-6,padding:"11px",background:C.surface,border:`1px solid ${C.border}`,borderRadius:12,cursor:"pointer",color:C.navy,fontWeight:700,fontSize:13,fontFamily:"'Sora',sans-serif",display:"flex",alignItems:"center",justifyContent:"center",gap:8}}>
+        📊 Exportar PDF do ano
+      </button>
+      {showPdfAno&&(
+        <ModalWrap>
+          <ModalHeader title="Relatório do ano" sub="Resumo, mês a mês, custos e ganhos por serviço" icon={BarChart3Icon} iconColor={C.navy} onClose={()=>{if(!gerandoPdfAno)setShowPdfAno(false);}}/>
+          <div style={{color:C.text2,fontSize:13,marginBottom:10}}>Escolha o ano:</div>
+          <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
+            {anosComDados.map(a=>(
+              <button key={a} type="button" disabled={gerandoPdfAno} onClick={()=>exportarPdfAno(a)}
+                style={{background:C.navy,color:"#fff",border:"none",borderRadius:12,padding:"12px 20px",fontSize:15,fontWeight:800,cursor:gerandoPdfAno?"wait":"pointer",opacity:gerandoPdfAno?0.6:1}}>
+                {a}
+              </button>
+            ))}
+          </div>
+          {gerandoPdfAno&&<div style={{color:C.muted,fontSize:12,marginTop:12}}>Gerando PDF… buscando todos os lançamentos do ano.</div>}
+        </ModalWrap>
+      )}
 
       {/* META DO MÊS — progresso no mês selecionado no navegador */}
       <div style={{background:`linear-gradient(135deg,${C.navy},${C.navyMid})`,borderRadius:18,padding:"22px 24px",boxShadow:`0 6px 24px ${C.navy}44`}}>

@@ -353,3 +353,18 @@ export async function clearAllUserHistory(uid) {
     if (count > 0) await batch.commit();
   }
 }
+
+/**
+ * V389 — Busca TODO o histórico (sem a janela de 400 dias) para o relatório anual.
+ * Só roda quando o usuário toca em "PDF do ano"; o filtro por ano é feito pela data do lançamento.
+ */
+export async function loadFullHistoryForReport(uid) {
+  if (!uid) throw new Error("Sem usuário");
+  const nomes = ["fretes", "jornadas", "despesas", "manutencao"];
+  const snaps = await Promise.all(nomes.map((n) => getDocs(colRef(uid, n))));
+  const out = {};
+  nomes.forEach((n, i) => {
+    out[n] = mapHistoryDocs(snaps[i]);
+  });
+  return out;
+}
