@@ -181,7 +181,7 @@ import {
 
 // ── OPENROUTESERVICE — autocomplete e distância real ─────────────────────────
 // ── SISTEMA DE INDICAÇÃO ─────────────────────────────────────────────────────
-const APP_VERSION="v389";
+const APP_VERSION="v390";
 const SUPORTE_EMAIL="suporte@logrotas.com.br";
 const PEDAGIO_AVISO_RESULTADO="Pedágio estimado pelo Google. Pode haver variação — confirme o valor da praça.";
 const PAGE_SWIPE_ORDER=["dashboard","financeiro","despesas","comparador","manutencao","documentos","perfil"];
@@ -7097,6 +7097,7 @@ const Financeiro=({historicoFretes,manutencoes,despesas=[],jornadas=[],uid,metaM
   const[showCustoDet,setShowCustoDet]=useState(false);
   const[gerandoPdf,setGerandoPdf]=useState(false);
   const[showPdfAno,setShowPdfAno]=useState(false);
+  const[anoPdf,setAnoPdf]=useState(hoje.getFullYear()); // V390 — seletor com setas
   const[gerandoPdfAno,setGerandoPdfAno]=useState(false);
 
   const prevMes=()=>{if(mesSel===0){setMesSel(11);setAnoSel(a=>a-1);}else setMesSel(m=>m-1);};
@@ -7209,11 +7210,6 @@ const Financeiro=({historicoFretes,manutencoes,despesas=[],jornadas=[],uid,metaM
   };
 
   // V389 — PDF do ano: busca o histórico inteiro no banco (não depende da janela de 400 dias)
-  const anosComDados=(()=>{
-    const anos=new Set([hoje.getFullYear()]);
-    [...(historicoFretes||[]),...jornadasN].forEach(x=>{const a=Number(String(x.date||"").split("/")[2]);if(a>2000)anos.add(a);});
-    return [...anos].sort((a,b)=>b-a);
-  })();
   const exportarPdfAno=async(ano)=>{
     if(gerandoPdfAno)return;
     setGerandoPdfAno(true);
@@ -7477,15 +7473,21 @@ const Financeiro=({historicoFretes,manutencoes,despesas=[],jornadas=[],uid,metaM
       {showPdfAno&&(
         <ModalWrap>
           <ModalHeader title="Relatório do ano" sub="Resumo, mês a mês, custos e ganhos por serviço" icon={BarChart3Icon} iconColor={C.navy} onClose={()=>{if(!gerandoPdfAno)setShowPdfAno(false);}}/>
-          <div style={{color:C.text2,fontSize:13,marginBottom:10}}>Escolha o ano:</div>
-          <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
-            {anosComDados.map(a=>(
-              <button key={a} type="button" disabled={gerandoPdfAno} onClick={()=>exportarPdfAno(a)}
-                style={{background:C.navy,color:"#fff",border:"none",borderRadius:12,padding:"12px 20px",fontSize:15,fontWeight:800,cursor:gerandoPdfAno?"wait":"pointer",opacity:gerandoPdfAno?0.6:1}}>
-                {a}
-              </button>
-            ))}
+          {/* V390 — ano no centro, setas para voltar/avançar (sem lista fixa) */}
+          <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,background:C.subtle,borderRadius:14,padding:"10px 12px",margin:"4px 0 14px"}}>
+            <button type="button" aria-label="Ano anterior" disabled={gerandoPdfAno||anoPdf<=2000} onClick={()=>setAnoPdf(a=>a-1)}
+              style={{width:44,height:44,borderRadius:12,border:`1px solid ${C.border}`,background:C.surface,display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer"}}>
+              <ChevronLeftIcon size={20} color={C.navy}/>
+            </button>
+            <div style={{color:C.navy,fontSize:26,fontWeight:900,fontFamily:"'Sora',sans-serif"}}>{anoPdf}</div>
+            <button type="button" aria-label="Próximo ano" disabled={gerandoPdfAno||anoPdf>=hoje.getFullYear()} onClick={()=>setAnoPdf(a=>a+1)}
+              style={{width:44,height:44,borderRadius:12,border:`1px solid ${C.border}`,background:C.surface,display:"flex",alignItems:"center",justifyContent:"center",cursor:anoPdf>=hoje.getFullYear()?"not-allowed":"pointer",opacity:anoPdf>=hoje.getFullYear()?0.4:1}}>
+              <ChevronRightIcon size={20} color={C.navy}/>
+            </button>
           </div>
+          <PrimaryBtn onClick={()=>exportarPdfAno(anoPdf)} disabled={gerandoPdfAno} style={{width:"100%"}}>
+            {gerandoPdfAno?"Gerando…":`📊 Gerar PDF de ${anoPdf}`}
+          </PrimaryBtn>
           {gerandoPdfAno&&<div style={{color:C.muted,fontSize:12,marginTop:12}}>Gerando PDF… buscando todos os lançamentos do ano.</div>}
         </ModalWrap>
       )}
