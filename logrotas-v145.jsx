@@ -4840,6 +4840,9 @@ const formatMoedaKmBase=(v)=>formatMoedaKm(v);
 const freteMoedaBase=(v)=>freteMoeda(v);
 const freteMoedaKmBase=(v)=>freteMoedaKm(v);
 const formatGraficoLucroBase=(v)=>formatGraficoLucro(v);
+// V390 — o app carrega 400 dias; mês (ou data) anterior a isso precisa do histórico inteiro
+const JANELA_HISTORICO_DIAS=395; // margem de segurança sobre os 400 dias da consulta
+const antesDaJanela=(data)=>data instanceof Date&&!Number.isNaN(data.getTime())&&data.getTime()<Date.now()-JANELA_HISTORICO_DIAS*864e5;
 const VALORES_OCULTOS_KEY="logrotas_valores_ocultos";
 const VALORES_OCULTOS_EVT="logrotas:valores-ocultos";
 const MASCARA_MOEDA="R$ ••••";
@@ -5400,7 +5403,7 @@ const FreteDetRow=({label,value,valueStyle={},rowStyle={}})=>(
   </div>
 );
 const isPerfilGuincheiro=(perfil)=>perfil?.tipo==="Guincheiro"||perfil?.profile==="guincheiro";
-const Comparador=({historicoFretes,jornadas=[],onAddFrete,onUpdateFrete,onDeleteFrete,onUpdateJornada,onDeleteJornada,perfil,uid,onOpenChecklist})=>{
+const Comparador=({historicoFretes,jornadas=[],onPrecisaHistoricoAntigo,onAddFrete,onUpdateFrete,onDeleteFrete,onUpdateJornada,onDeleteJornada,perfil,uid,onOpenChecklist})=>{
   const[del,setDel]=useState(null);
   const[erroDel,setErroDel]=useState("");
   const[erroForm,setErroForm]=useState("");
@@ -5457,6 +5460,7 @@ const Comparador=({historicoFretes,jornadas=[],onAddFrete,onUpdateFrete,onDelete
   const hojeC=new Date();
   const[mesSel,setMesSel]=useState(hojeC.getMonth());
   const[anoSel,setAnoSel]=useState(hojeC.getFullYear());
+  useEffect(()=>{if(antesDaJanela(new Date(anoSel,mesSel,1)))onPrecisaHistoricoAntigo?.();},[mesSel,anoSel,onPrecisaHistoricoAntigo]); // V390
   const prevMes=()=>{if(mesSel===0){setMesSel(11);setAnoSel(a=>a-1);}else setMesSel(m=>m-1);};
   const nextMes=()=>{if(mesSel===11){setMesSel(0);setAnoSel(a=>a+1);}else setMesSel(m=>m+1);};
   const[checklistFrete,setChecklistFrete]=useState(null);
@@ -7072,7 +7076,7 @@ const calcSaldoMes=(historicoFretes,manutencoes,despesas,jornadas,m,a)=>{
   return roundMoney(receita-custo-maint-desp);
 };
 
-const Financeiro=({historicoFretes,manutencoes,despesas=[],jornadas=[],uid,metaMes,setMetaMes})=>{
+const Financeiro=({historicoFretes,manutencoes,despesas=[],jornadas=[],uid,metaMes,setMetaMes,onPrecisaHistoricoAntigo})=>{
   // V388 — olhinho: só a exibição muda; o PDF usa os números reais
   const[valoresOcultos,alternarValores]=useValoresOcultos();
   const formatMoeda=v=>valoresOcultos?MASCARA_MOEDA:formatMoedaBase(v);
@@ -7102,6 +7106,13 @@ const Financeiro=({historicoFretes,manutencoes,despesas=[],jornadas=[],uid,metaM
 
   const prevMes=()=>{if(mesSel===0){setMesSel(11);setAnoSel(a=>a-1);}else setMesSel(m=>m-1);};
   const nextMes=()=>{if(mesSel===11){setMesSel(0);setAnoSel(a=>a+1);}else setMesSel(m=>m+1);};
+  // V390 — mês/gráfico antes da janela de 400 dias: pede o histórico inteiro
+  useEffect(()=>{
+    const mesesGraf=Number(periodoGraf)||0;
+    const iniGraf=mesesGraf>0?new Date(anoSel,mesSel-(mesesGraf-1),1):null;
+    const iniPers=(()=>{const[m,y]=String(dataIni||"").split("/");return m&&y?new Date(+y,+m-1,1):null;})(); // "MM/AAAA"
+    if(antesDaJanela(new Date(anoSel,mesSel,1))||antesDaJanela(iniGraf)||antesDaJanela(iniPers))onPrecisaHistoricoAntigo?.();
+  },[mesSel,anoSel,periodoGraf,dataIni,onPrecisaHistoricoAntigo]);
 
   // Filtrar fretes do mês selecionado
   const fretesMes=filtrarPorMesData(historicoFretes,mesSel,anoSel);
@@ -7991,6 +8002,9 @@ export default function App(){
   const[adicionalFixo,setAdicionalFixo]=useState("");
   const[historicoFretes,setHistoricoFretes]=useState([]);
   const[erroHistoricoSync,setErroHistoricoSync]=useState(false);
+  // V390 — ao abrir um mês mais antigo que a janela de 400 dias, passa a ouvir o histórico inteiro
+  const[historicoCompleto,setHistoricoCompleto]=useState(false);
+  const pedirHistoricoAntigo=useCallback(()=>setHistoricoCompleto(true),[]);
   const[manutencoes,setManutencoes]=useState([]);
   const[despesas,setDespesas]=useState([]);
   const[jornadas,setJornadas]=useState([]);
@@ -8181,6 +8195,7 @@ export default function App(){
     }
     setErroHistoricoSync(false);
     const unsub=subscribeUserHistory(firebaseUser.uid,{
+      completo:historicoCompleto,
       onData:(data)=>{
         setHistoricoFretes(data.fretes||[]);
         setManutencoes(data.manutencao||[]);
@@ -8195,7 +8210,7 @@ export default function App(){
       },
     });
     return()=>{unsub();};
-  },[firebaseUser?.uid]);
+  },[firebaseUser?.uid,historicoCompleto]);
 
   const handleAddFrete=useCallback(async(item)=>{
     const uid=firebaseUser?.uid;
@@ -8849,9 +8864,9 @@ export default function App(){
       <div ref={contentSwipeRef} {...contentSwipeHandlers} style={{flex:1,minHeight:0,width:"100%",maxWidth:820,margin:"0 auto",overflowY:"auto",overflowX:"hidden",WebkitOverflowScrolling:"touch",padding:`20px 14px ${showNavActiveBanner?"128px":"80px"}`,touchAction:"pan-y pinch-zoom",boxSizing:"border-box"}}>
         <div style={{minHeight:"100%",width:"100%"}}>
         {page==="dashboard"   &&<Dashboard onNav={setPage} setShowCalc={setShowCalc} setCalcMode={setCalcMode} historicoFretes={historicoFretes} jornadas={jornadas} manutencoes={manutencoes} docs={docs} despesas={despesas} perfil={perfil} onNovoChecklist={handleNovoChecklistAvulso} onUltimosChecklists={handleUltimosChecklists} ultimosAvulsosCount={ultimosAvulsos.length} avulsosEmAndamento={avulsosEmAndamento} onRetomarChecklist={handleRetomarChecklistAvulso} onFecharDia={()=>setShowFechamento(true)} erroHistoricoSync={erroHistoricoSync}/>}
-        {page==="financeiro"  &&<Financeiro historicoFretes={historicoFretes} manutencoes={manutencoes} despesas={despesas} jornadas={jornadas} uid={firebaseUser?.uid} metaMes={metaMes} setMetaMes={setMetaMes}/>}
+        {page==="financeiro"  &&<Financeiro historicoFretes={historicoFretes} manutencoes={manutencoes} despesas={despesas} jornadas={jornadas} uid={firebaseUser?.uid} onPrecisaHistoricoAntigo={pedirHistoricoAntigo} metaMes={metaMes} setMetaMes={setMetaMes}/>}
         {page==="despesas"    &&<Despesas despesas={despesas} onAddDespesa={handleAddDespesa} onUpdateDespesa={handleUpdateDespesa} onDeleteDespesa={handleDeleteDespesa} uid={firebaseUser?.uid} perfil={perfil}/>}
-        {page==="comparador"  &&<Comparador historicoFretes={historicoFretes} jornadas={jornadas} onAddFrete={handleAddFrete} onUpdateFrete={handleUpdateFrete} onDeleteFrete={handleDeleteFrete} onUpdateJornada={handleUpdateJornada} onDeleteJornada={handleDeleteJornada} perfil={perfil} uid={firebaseUser?.uid} onOpenChecklist={handleOpenChecklist}/>}
+        {page==="comparador"  &&<Comparador historicoFretes={historicoFretes} jornadas={jornadas} onPrecisaHistoricoAntigo={pedirHistoricoAntigo} onAddFrete={handleAddFrete} onUpdateFrete={handleUpdateFrete} onDeleteFrete={handleDeleteFrete} onUpdateJornada={handleUpdateJornada} onDeleteJornada={handleDeleteJornada} perfil={perfil} uid={firebaseUser?.uid} onOpenChecklist={handleOpenChecklist}/>}
         {page==="manutencao"  &&<Manutencao manutencoes={manutencoes} onAddManutencao={handleAddManutencao} onUpdateManutencao={handleUpdateManutencao} onDeleteManutencao={handleDeleteManutencao} uid={firebaseUser?.uid} perfil={perfil} vehicles={vehicles} setVehicles={setVehicles} historicoFretes={historicoFretes} jornadas={jornadas}/>}
         {page==="documentos"  &&<Documentos docs={docs} onAddDocumento={handleAddDocumento} onDeleteDocumento={handleDeleteDocumento} uid={firebaseUser?.uid} perfil={perfil}/>}
         {page==="perfil"      &&<Perfil uid={firebaseUser?.uid} perfil={perfil} setPerfil={setPerfil} onLimpar={limparTudo} onNav={setPage}/>}

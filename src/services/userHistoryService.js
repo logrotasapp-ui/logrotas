@@ -51,8 +51,11 @@ function daysAgoThreshold(days) {
   return new Date(Date.now() - days * 24 * 60 * 60 * 1000);
 }
 
-function buildHistoryQuery(uid, name) {
+function buildHistoryQuery(uid, name, completo = false) {
   const spec = HISTORY_QUERY_SPECS[name];
+  // V390 — modo completo: histórico inteiro, sem janela nem orderBy (orderBy esconderia docs sem createdAt);
+  // a ordenação fica por conta do sortByDateDesc. Documentos seguem a regra normal.
+  if (completo && name !== HISTORY_COLLECTIONS.documentos) return query(colRef(uid, name));
   const parts = [colRef(uid, name)];
   if (spec.days != null) {
     parts.push(where(spec.field, ">=", daysAgoThreshold(spec.days)));
@@ -96,7 +99,7 @@ const HOME_HISTORY_COLLECTIONS = [
 /**
  * Listeners limitados da Home. Retorna unsubscribe de todos.
  */
-export function subscribeUserHistory(uid, { onData, onError }) {
+export function subscribeUserHistory(uid, { onData, onError, completo = false }) {
   if (!uid) return () => {};
 
   const state = {
@@ -109,7 +112,7 @@ export function subscribeUserHistory(uid, { onData, onError }) {
   const unsubs = [];
 
   for (const name of HOME_HISTORY_COLLECTIONS) {
-    const q = buildHistoryQuery(uid, name);
+    const q = buildHistoryQuery(uid, name, completo);
     const unsub = onSnapshot(
       q,
       (snap) => {
